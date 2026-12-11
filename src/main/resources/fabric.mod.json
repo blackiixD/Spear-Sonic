@@ -16,7 +16,8 @@
 	"environment": "*",
 	"entrypoints": {
 		"main": [
-			"com.example.SpearSonic"
+			"com.example.SpearSonic",
+			"com.example.spearshock.SpearShockwave"
 		]
 	},
 	"mixins": [
