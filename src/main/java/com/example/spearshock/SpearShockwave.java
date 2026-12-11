@@ -4,13 +4,13 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.client.sound.PositionedSoundInstance;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.particle.ParticleEffect;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.MathHelper;
@@ -135,11 +135,16 @@ public class SpearSonicClient implements ClientModInitializer {
             ring(client, ParticleTypes.END_ROD, center, dir, points, 0.15 + 0.3 * power);
         }
 
+        ClientWorld world = client.world;
+        if (world == null) return;
+
         float vol = (float) (0.6 + 1.0 * power);
-        client.getSoundManager().play(PositionedSoundInstance.master(
-                SoundEvents.ENTITY_WARDEN_SONIC_BOOM, (float) (1.2 - 0.4 * power), vol));
-        client.getSoundManager().play(PositionedSoundInstance.master(
-                SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, (float) (1.6 - 0.6 * power), vol));
+        world.playSoundClient(center.x, center.y, center.z,
+                SoundEvents.ENTITY_WARDEN_SONIC_BOOM, SoundCategory.PLAYERS,
+                vol, (float) (1.2 - 0.4 * power), false);
+        world.playSoundClient(center.x, center.y, center.z,
+                SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, SoundCategory.PLAYERS,
+                vol, (float) (1.6 - 0.6 * power), false);
     }
 
     /** Anel de partículas em pé (perpendicular à direção do golpe), expandindo para fora. */
@@ -160,6 +165,6 @@ public class SpearSonicClient implements ClientModInitializer {
      * NOTAS (se der erro ao compilar):
      * - le.maxHurtTime / hurtTime / deathTime / isDead() e player.handSwinging: nomes do Yarn 1.21.11.
      * - client.particleManager pode ser client.getParticleManager() dependendo do mapping.
-     * - PositionedSoundInstance.master(...) aceita SoundEvent ou RegistryEntry, conforme o som.
+     * - world.playSoundClient(x, y, z, SoundEvent, SoundCategory, volume, pitch, useDistance).
      */
 }
