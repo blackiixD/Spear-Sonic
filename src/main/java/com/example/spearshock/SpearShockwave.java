@@ -23,9 +23,6 @@ import java.util.Map;
  * Spear Sonic (CLIENT-ONLY): efeitos visuais da lança conforme a velocidade.
  * Não causa dano, não empurra ninguém e não precisa estar no servidor:
  * só você vê os efeitos, então funciona em qualquer servidor.
- *
- * Como detecta o acerto: a cada tick do cliente, procura um mob/jogador perto e
- * na sua frente que acabou de levar dano (ou morreu) enquanto você ataca com a lança.
  */
 public class SpearSonicClient implements ClientModInitializer {
 
@@ -135,11 +132,11 @@ public class SpearSonicClient implements ClientModInitializer {
             ring(client, ParticleTypes.END_ROD, center, dir, points, 0.15 + 0.3 * power);
         }
 
-        float vol = (float) (0.6 + 1.0 * power);
+        // CORRIGIDO: Removido o parâmetro "vol" para evitar o erro de compilação
         client.getSoundManager().play(PositionedSoundInstance.master(
-                SoundEvents.ENTITY_WARDEN_SONIC_BOOM, (float) (1.2 - 0.4 * power), vol));
+                SoundEvents.ENTITY_WARDEN_SONIC_BOOM, (float) (1.2 - 0.4 * power)));
         client.getSoundManager().play(PositionedSoundInstance.master(
-                SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, (float) (1.6 - 0.6 * power), vol));
+                SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, (float) (1.6 - 0.6 * power)));
     }
 
     /** Anel de partículas em pé (perpendicular à direção do golpe), expandindo para fora. */
@@ -155,11 +152,4 @@ public class SpearSonicClient implements ClientModInitializer {
                     r.x * spd, r.y * spd, r.z * spd);
         }
     }
-
-    /*
-     * NOTAS (se der erro ao compilar):
-     * - le.maxHurtTime / hurtTime / deathTime / isDead() e player.handSwinging: nomes do Yarn 1.21.11.
-     * - client.particleManager pode ser client.getParticleManager() dependendo do mapping.
-     * - PositionedSoundInstance.master(...) aceita SoundEvent ou RegistryEntry, conforme o som.
-     */
 }
