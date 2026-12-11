@@ -21,22 +21,20 @@ import java.util.Map;
 
 /**
  * Spear Sonic (CLIENT-ONLY): efeitos visuais da lança conforme a velocidade.
- * Não causa dano, não empurra ninguém e não precisa estar no servidor:
- * só você vê os efeitos, então funciona em qualquer servidor.
  */
 public class SpearSonicClient implements ClientModInitializer {
 
     // ===== AJUSTES (mexa aqui) =====
-    static final boolean DEBUG = true;          // mostra info na action bar a cada acerto
-    static final double MIN_SPEED = 5.0;        // b/s mínimos para a onda da investida
-    static final double MAX_SPEED = 30.0;       // b/s do efeito máximo
-    static final double TELEPORT_LIMIT = 3.0;   // blocos por tick; acima disso conta como teleporte
-    static final double DETECT_RANGE = 7.0;     // alcance para procurar o alvo atingido
+    static final boolean DEBUG = true;          
+    static final double MIN_SPEED = 5.0;        
+    static final double MAX_SPEED = 30.0;       
+    static final double TELEPORT_LIMIT = 3.0;   
+    static final double DETECT_RANGE = 7.0;     
 
     private static Vec3d lastPos = null;
-    private static double speed = 0.0;          // blocos por segundo (b/s)
+    private static double speed = 0.0;          
     private static long tickCount = 0;
-    private static final Map<Integer, Long> LAST_FX = new HashMap<>(); // evita repetir o efeito no mesmo acerto
+    private static final Map<Integer, Long> LAST_FX = new HashMap<>(); 
 
     @Override
     public void onInitializeClient() {
@@ -53,7 +51,6 @@ public class SpearSonicClient implements ClientModInitializer {
         }
         tickCount++;
 
-        // 1) Velocidade em b/s (queda e voo contam; teleporte é ignorado).
         Vec3d now = new Vec3d(player.getX(), player.getY(), player.getZ());
         if (lastPos != null) {
             double d = now.distanceTo(lastPos);
@@ -65,12 +62,10 @@ public class SpearSonicClient implements ClientModInitializer {
         }
         lastPos = now;
 
-        // 2) Só continua se estiver com lança e atacando (clique = estocada, segurar = investida).
         if (!player.getMainHandStack().isIn(ItemTags.SPEARS)) return;
         boolean charge = player.isUsingItem();
         if (!charge && !player.handSwinging) return;
 
-        // 3) Procura alguém na frente que acabou de levar dano ou morrer.
         Vec3d eye = player.getEyePos();
         Vec3d look = player.getRotationVec(1.0f);
         for (Entity e : world.getOtherEntities(player, player.getBoundingBox().expand(DETECT_RANGE),
@@ -83,7 +78,7 @@ public class SpearSonicClient implements ClientModInitializer {
             Vec3d center = le.getBoundingBox().getCenter();
             Vec3d to = center.subtract(eye);
             if (to.length() > DETECT_RANGE) continue;
-            if (look.dotProduct(to.normalize()) < 0.5) continue; // precisa estar na sua frente
+            if (look.dotProduct(to.normalize()) < 0.5) continue; 
 
             Long last = LAST_FX.get(le.getId());
             if (last != null && tickCount - last < 10) continue;
@@ -108,7 +103,7 @@ public class SpearSonicClient implements ClientModInitializer {
         Vec3d dir = center.subtract(player.getEyePos()).normalize();
 
         if (!charge) {
-            jabEffect(client, center, dir);      // estocada: efeito pequeno, sem som
+            jabEffect(client, center, dir);      
             return;
         }
         if (speed < MIN_SPEED) return;
@@ -117,12 +112,10 @@ public class SpearSonicClient implements ClientModInitializer {
         shockwave(client, center, dir, power);
     }
 
-    /** Estocada: anelzinho de partículas, sem som. */
     private static void jabEffect(MinecraftClient client, Vec3d center, Vec3d dir) {
         ring(client, ParticleTypes.CRIT, center, dir, 12, 0.25);
     }
 
-    /** Investida: estrondo + anéis vertical que se expandem. Quanto mais rápido, maior. */
     private static void shockwave(MinecraftClient client, Vec3d center, Vec3d dir, double power) {
         client.particleManager.addParticle(ParticleTypes.SONIC_BOOM, center.x, center.y, center.z, 0, 0, 0);
 
@@ -132,14 +125,13 @@ public class SpearSonicClient implements ClientModInitializer {
             ring(client, ParticleTypes.END_ROD, center, dir, points, 0.15 + 0.3 * power);
         }
 
-        // CORRIGIDO: Removido o parâmetro "vol" para evitar o erro de compilação
-        client.getSoundManager().play(PositionedSoundInstance.master(
+        // CORRIGIDO: master alterado para ui (disponível no Yarn 1.21+)
+        client.getSoundManager().play(PositionedSoundInstance.ui(
                 SoundEvents.ENTITY_WARDEN_SONIC_BOOM, (float) (1.2 - 0.4 * power)));
-        client.getSoundManager().play(PositionedSoundInstance.master(
+        client.getSoundManager().play(PositionedSoundInstance.ui(
                 SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, (float) (1.6 - 0.6 * power)));
     }
 
-    /** Anel de partículas em pé (perpendicular à direção do golpe), expandindo para fora. */
     private static void ring(MinecraftClient client, ParticleEffect type, Vec3d center,
                              Vec3d dir, int points, double spd) {
         Vec3d ref = Math.abs(dir.y) > 0.99 ? new Vec3d(1, 0, 0) : new Vec3d(0, 1, 0);
