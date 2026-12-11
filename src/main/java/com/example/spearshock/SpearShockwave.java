@@ -142,7 +142,6 @@ public class SpearShockwave implements ModInitializer {
                 le.addVelocity(radial.x * push * falloff,
                                radial.y * push * falloff + 0.2 * falloff,
                                radial.z * push * falloff);
-                le.scheduleVelocityUpdate();
             }
         } finally {
             inShockwave = false;
