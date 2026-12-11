@@ -14,6 +14,7 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
+import net.minecraft.text.Text;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -34,7 +35,8 @@ public class SpearShockwave implements ModInitializer {
     // ===== AJUSTES (mexa aqui) =====
     // Velocidades em BLOCOS POR SEGUNDO (b/s), a mesma unidade dos mods de speedometer.
     // Referência: andar ~4,3 | correr ~5,6 | correr + pular ~7 | cavalo/elytra: 15+
-    static final double MIN_SPEED  = 7.0;   // b/s mínimos para ativar a onda
+    static final boolean DEBUG     = true;  // mostra na tela (action bar) o que o mod "viu" em cada acerto
+    static final double MIN_SPEED  = 5.0;   // b/s mínimos para ativar a onda (valor baixo para teste)
     static final double MAX_SPEED  = 30.0;  // a partir daqui o impacto é o máximo
     static final double MIN_RADIUS = 2.0;
     static final double MAX_RADIUS = 7.0;
@@ -77,7 +79,7 @@ public class SpearShockwave implements ModInitializer {
     }
 
     private static void onHit(LivingEntity target, DamageSource source, float damageTaken, boolean blocked) {
-        if (inShockwave || blocked || damageTaken <= 0) return;
+        if (inShockwave) return;
         if (!(source.getAttacker() instanceof ServerPlayerEntity player)) return;
         if (!(target.getEntityWorld() instanceof ServerWorld world)) return;
 
@@ -85,10 +87,42 @@ public class SpearShockwave implements ModInitializer {
         if (!held.isIn(ItemTags.SPEARS)) return;
 
         double speed = SPEED.getOrDefault(player.getUuid(), 0.0);
+        // Segurando o botão direito = investida (charge). Sem segurar = estocada (clique esquerdo).
+        boolean charge = player.isUsingItem();
+
+        if (DEBUG) {
+            player.sendMessage(Text.literal(String.format(
+                    "[Spear Sonic] %s | %.1f b/s (min %.1f) | dano %.1f%s",
+                    charge ? "INVESTIDA" : "ESTOCADA", speed, MIN_SPEED, damageTaken,
+                    blocked ? " | bloqueado" : "")), true);
+        }
+
+        if (blocked || damageTaken <= 0) return;
+
+        if (!charge) {
+            jabEffect(world, player, target);   // estocada: só um efeito pequeno, sem som
+            return;
+        }
+
         if (speed < MIN_SPEED) return;
 
         double power = MathHelper.clamp((speed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED), 0.0, 1.0);
         shockwave(world, player, target, power);
+    }
+
+    /** Efeito pequeno da estocada: um anelzinho de partículas no alvo. Sem som. */
+    private static void jabEffect(ServerWorld world, ServerPlayerEntity player, LivingEntity target) {
+        Vec3d center = target.getBoundingBox().getCenter();
+        Vec3d dir = center.subtract(player.getEyePos()).normalize();
+        Vec3d ref = Math.abs(dir.y) > 0.99 ? new Vec3d(1, 0, 0) : new Vec3d(0, 1, 0);
+        Vec3d u = dir.crossProduct(ref).normalize();
+        Vec3d v = dir.crossProduct(u).normalize();
+        int points = 12;
+        for (int i = 0; i < points; i++) {
+            double a = (Math.PI * 2 * i) / points;
+            Vec3d r = u.multiply(Math.cos(a)).add(v.multiply(Math.sin(a)));
+            world.spawnParticles(ParticleTypes.CRIT, center.x, center.y, center.z, 0, r.x, r.y, r.z, 0.25);
+        }
     }
 
     private static void shockwave(ServerWorld world, ServerPlayerEntity player, LivingEntity target, double power) {
