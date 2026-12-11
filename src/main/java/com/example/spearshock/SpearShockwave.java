@@ -1,194 +1,165 @@
 package com.example.spearshock;
 
-import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.sound.PositionedSoundInstance;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.damage.DamageSource;
-import net.minecraft.item.ItemStack;
+import net.minecraft.particle.ParticleEffect;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.tag.ItemTags;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.server.world.ServerWorld;
-import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
-import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.UUID;
 
 /**
- * Lança + velocidade = onda de choque.
- * Quanto mais rápido o jogador estiver ao acertar, maior o raio, o dano e o empurrão.
- * A onda é um anel VERTICAL (perpendicular à direção do golpe), diferente da mace.
+ * Spear Sonic (CLIENT-ONLY): efeitos visuais da lança conforme a velocidade.
+ * Não causa dano, não empurra ninguém e não precisa estar no servidor:
+ * só você vê os efeitos, então funciona em qualquer servidor.
  *
- * Feito para Minecraft 1.21.11 (Yarn). Se algum nome der erro, veja as notas no fim do arquivo.
+ * Como detecta o acerto: a cada tick do cliente, procura um mob/jogador perto e
+ * na sua frente que acabou de levar dano (ou morreu) enquanto você ataca com a lança.
  */
-public class SpearShockwave implements ModInitializer {
+public class SpearSonicClient implements ClientModInitializer {
 
     // ===== AJUSTES (mexa aqui) =====
-    // Velocidades em BLOCOS POR SEGUNDO (b/s), a mesma unidade dos mods de speedometer.
-    // Referência: andar ~4,3 | correr ~5,6 | correr + pular ~7 | cavalo/elytra: 15+
-    static final boolean DEBUG     = true;  // mostra na tela (action bar) o que o mod "viu" em cada acerto
-    static final double MIN_SPEED  = 5.0;   // b/s mínimos para ativar a onda (valor baixo para teste)
-    static final double MAX_SPEED  = 30.0;  // a partir daqui o impacto é o máximo
-    static final double MIN_RADIUS = 2.0;
-    static final double MAX_RADIUS = 7.0;
-    static final float  MIN_DAMAGE = 2.0f;
-    static final float  MAX_DAMAGE = 14.0f;
-    static final double MAX_PUSH   = 1.6;
+    static final boolean DEBUG = true;          // mostra info na action bar a cada acerto
+    static final double MIN_SPEED = 5.0;        // b/s mínimos para a onda da investida
+    static final double MAX_SPEED = 30.0;       // b/s do efeito máximo
+    static final double TELEPORT_LIMIT = 3.0;   // blocos por tick; acima disso conta como teleporte
+    static final double DETECT_RANGE = 7.0;     // alcance para procurar o alvo atingido
 
-    private static final Map<UUID, Vec3d> LAST_POS = new HashMap<>();
-    private static final Map<UUID, Double> SPEED = new HashMap<>();
-    private static boolean inShockwave = false; // evita a onda causar outra onda
+    private static Vec3d lastPos = null;
+    private static double speed = 0.0;          // blocos por segundo (b/s)
+    private static long tickCount = 0;
+    private static final Map<Integer, Long> LAST_FX = new HashMap<>(); // evita repetir o efeito no mesmo acerto
 
     @Override
-    public void onInitialize() {
-        // 1) Mede a velocidade de cada jogador no servidor, em blocos por segundo
-        //    (distância percorrida no tick x 20 ticks por segundo).
-        //    Guarda o pico recente, com queda gradual, porque o acerto acontece
-        //    depois do movimento do tick.
-        ServerTickEvents.END_SERVER_TICK.register(server -> {
-            for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
-                Vec3d now = new Vec3d(p.getX(), p.getY(), p.getZ());
-                Vec3d last = LAST_POS.put(p.getUuid(), now);
-                if (last != null) {
-                    double s = now.distanceTo(last) * 20.0; // blocos/tick -> blocos/segundo
-                    double prev = SPEED.getOrDefault(p.getUuid(), 0.0);
-                    SPEED.put(p.getUuid(), Math.max(s, prev * 0.85));
-                }
-            }
-        });
-
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
-            UUID id = handler.getPlayer().getUuid();
-            LAST_POS.remove(id);
-            SPEED.remove(id);
-        });
-
-        // 2) Quando alguém leva dano, vê se foi um jogador com lança em velocidade.
-        ServerLivingEntityEvents.AFTER_DAMAGE.register(
-            (entity, source, baseDamageTaken, damageTaken, blocked) ->
-                onHit(entity, source, damageTaken, blocked));
+    public void onInitializeClient() {
+        ClientTickEvents.END_CLIENT_TICK.register(SpearSonicClient::onTick);
     }
 
-    private static void onHit(LivingEntity target, DamageSource source, float damageTaken, boolean blocked) {
-        if (inShockwave) return;
-        if (!(source.getAttacker() instanceof ServerPlayerEntity player)) return;
-        if (!(target.getEntityWorld() instanceof ServerWorld world)) return;
-
-        ItemStack held = player.getMainHandStack();
-        if (!held.isIn(ItemTags.SPEARS)) return;
-
-        double speed = SPEED.getOrDefault(player.getUuid(), 0.0);
-        // Segurando o botão direito = investida (charge). Sem segurar = estocada (clique esquerdo).
-        boolean charge = player.isUsingItem();
-
-        if (DEBUG) {
-            player.sendMessage(Text.literal(String.format(
-                    "[Spear Sonic] %s | %.1f b/s (min %.1f) | dano %.1f%s",
-                    charge ? "INVESTIDA" : "ESTOCADA", speed, MIN_SPEED, damageTaken,
-                    blocked ? " | bloqueado" : "")), true);
-        }
-
-        if (blocked || damageTaken <= 0) return;
-
-        if (!charge) {
-            jabEffect(world, player, target);   // estocada: só um efeito pequeno, sem som
+    private static void onTick(MinecraftClient client) {
+        ClientPlayerEntity player = client.player;
+        ClientWorld world = client.world;
+        if (player == null || world == null) {
+            lastPos = null;
+            speed = 0.0;
             return;
         }
+        tickCount++;
 
+        // 1) Velocidade em b/s (queda e voo contam; teleporte é ignorado).
+        Vec3d now = new Vec3d(player.getX(), player.getY(), player.getZ());
+        if (lastPos != null) {
+            double d = now.distanceTo(lastPos);
+            if (d > TELEPORT_LIMIT) {
+                speed = 0.0;
+            } else {
+                speed = Math.max(d * 20.0, speed * 0.85);
+            }
+        }
+        lastPos = now;
+
+        // 2) Só continua se estiver com lança e atacando (clique = estocada, segurar = investida).
+        if (!player.getMainHandStack().isIn(ItemTags.SPEARS)) return;
+        boolean charge = player.isUsingItem();
+        if (!charge && !player.handSwinging) return;
+
+        // 3) Procura alguém na frente que acabou de levar dano ou morrer.
+        Vec3d eye = player.getEyePos();
+        Vec3d look = player.getRotationVec(1.0f);
+        for (Entity e : world.getOtherEntities(player, player.getBoundingBox().expand(DETECT_RANGE),
+                en -> en instanceof LivingEntity)) {
+            LivingEntity le = (LivingEntity) e;
+            boolean justHurt = le.maxHurtTime > 0 && le.hurtTime >= le.maxHurtTime - 1;
+            boolean justDied = le.isDead() && le.deathTime <= 1;
+            if (!justHurt && !justDied) continue;
+
+            Vec3d center = le.getBoundingBox().getCenter();
+            Vec3d to = center.subtract(eye);
+            if (to.length() > DETECT_RANGE) continue;
+            if (look.dotProduct(to.normalize()) < 0.5) continue; // precisa estar na sua frente
+
+            Long last = LAST_FX.get(le.getId());
+            if (last != null && tickCount - last < 10) continue;
+            LAST_FX.put(le.getId(), tickCount);
+
+            onHit(client, player, le, center, charge);
+        }
+
+        if (tickCount % 200 == 0) {
+            LAST_FX.entrySet().removeIf(en -> tickCount - en.getValue() > 200);
+        }
+    }
+
+    private static void onHit(MinecraftClient client, ClientPlayerEntity player,
+                              LivingEntity target, Vec3d center, boolean charge) {
+        if (DEBUG) {
+            player.sendMessage(Text.literal(String.format(
+                    "[Spear Sonic] %s | %.1f b/s (min %.1f) | alvo: %s",
+                    charge ? "INVESTIDA" : "ESTOCADA", speed, MIN_SPEED, target.getName().getString())), true);
+        }
+
+        Vec3d dir = center.subtract(player.getEyePos()).normalize();
+
+        if (!charge) {
+            jabEffect(client, center, dir);      // estocada: efeito pequeno, sem som
+            return;
+        }
         if (speed < MIN_SPEED) return;
 
         double power = MathHelper.clamp((speed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED), 0.0, 1.0);
-        shockwave(world, player, target, power);
+        shockwave(client, center, dir, power);
     }
 
-    /** Efeito pequeno da estocada: um anelzinho de partículas no alvo. Sem som. */
-    private static void jabEffect(ServerWorld world, ServerPlayerEntity player, LivingEntity target) {
-        Vec3d center = target.getBoundingBox().getCenter();
-        Vec3d dir = center.subtract(player.getEyePos()).normalize();
-        Vec3d ref = Math.abs(dir.y) > 0.99 ? new Vec3d(1, 0, 0) : new Vec3d(0, 1, 0);
-        Vec3d u = dir.crossProduct(ref).normalize();
-        Vec3d v = dir.crossProduct(u).normalize();
-        int points = 12;
-        for (int i = 0; i < points; i++) {
-            double a = (Math.PI * 2 * i) / points;
-            Vec3d r = u.multiply(Math.cos(a)).add(v.multiply(Math.sin(a)));
-            world.spawnParticles(ParticleTypes.CRIT, center.x, center.y, center.z, 0, r.x, r.y, r.z, 0.25);
-        }
+    /** Estocada: anelzinho de partículas, sem som. */
+    private static void jabEffect(MinecraftClient client, Vec3d center, Vec3d dir) {
+        ring(client, ParticleTypes.CRIT, center, dir, 12, 0.25);
     }
 
-    private static void shockwave(ServerWorld world, ServerPlayerEntity player, LivingEntity target, double power) {
-        Vec3d center = target.getBoundingBox().getCenter();
-        Vec3d dir = center.subtract(player.getEyePos()).normalize();
+    /** Investida: estrondo + anéis vertical que se expandem. Quanto mais rápido, maior. */
+    private static void shockwave(MinecraftClient client, Vec3d center, Vec3d dir, double power) {
+        client.particleManager.addParticle(ParticleTypes.SONIC_BOOM, center.x, center.y, center.z, 0, 0, 0);
 
-        double radius = MathHelper.lerp(power, MIN_RADIUS, MAX_RADIUS);
-        float dmg = (float) MathHelper.lerp(power, MIN_DAMAGE, MAX_DAMAGE);
-        double push = MAX_PUSH * (0.35 + 0.65 * power);
-
-        // Base do anel vertical: dois vetores perpendiculares à direção do golpe.
-        Vec3d ref = Math.abs(dir.y) > 0.99 ? new Vec3d(1, 0, 0) : new Vec3d(0, 1, 0);
-        Vec3d u = dir.crossProduct(ref).normalize();
-        Vec3d v = dir.crossProduct(u).normalize();
-
-        // ---- Visual: estrondo + anel de partículas que se expande ----
-        world.spawnParticles(ParticleTypes.SONIC_BOOM, center.x, center.y, center.z, 1, 0, 0, 0, 0);
         int points = 24 + (int) (power * 40);
+        ring(client, ParticleTypes.CLOUD, center, dir, points, 0.3 + 0.5 * power);
+        if (power > 0.5) {
+            ring(client, ParticleTypes.END_ROD, center, dir, points, 0.15 + 0.3 * power);
+        }
+
+        float vol = (float) (0.6 + 1.0 * power);
+        client.getSoundManager().play(PositionedSoundInstance.master(
+                SoundEvents.ENTITY_WARDEN_SONIC_BOOM, (float) (1.2 - 0.4 * power), vol));
+        client.getSoundManager().play(PositionedSoundInstance.master(
+                SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, (float) (1.6 - 0.6 * power), vol));
+    }
+
+    /** Anel de partículas em pé (perpendicular à direção do golpe), expandindo para fora. */
+    private static void ring(MinecraftClient client, ParticleEffect type, Vec3d center,
+                             Vec3d dir, int points, double spd) {
+        Vec3d ref = Math.abs(dir.y) > 0.99 ? new Vec3d(1, 0, 0) : new Vec3d(0, 1, 0);
+        Vec3d u = dir.crossProduct(ref).normalize();
+        Vec3d v = dir.crossProduct(u).normalize();
         for (int i = 0; i < points; i++) {
             double a = (Math.PI * 2 * i) / points;
             Vec3d r = u.multiply(Math.cos(a)).add(v.multiply(Math.sin(a)));
-            // count = 0: (x,y,z) viram a direção e o último valor é a velocidade
-            world.spawnParticles(ParticleTypes.CLOUD, center.x, center.y, center.z,
-                    0, r.x, r.y, r.z, 0.3 + 0.5 * power);
-        }
-
-        // ---- Som: quanto mais rápido, mais alto e mais grave ----
-        float vol = (float) (1.0 + 2.0 * power);
-        world.playSound(null, center.x, center.y, center.z,
-                SoundEvents.ENTITY_WARDEN_SONIC_BOOM, SoundCategory.PLAYERS, vol, (float) (1.2 - 0.4 * power));
-        world.playSound(null, center.x, center.y, center.z,
-                SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, SoundCategory.PLAYERS, vol, (float) (1.6 - 0.6 * power));
-
-        // ---- Dano e empurrão em área ----
-        Box box = new Box(center, center).expand(radius);
-        inShockwave = true;
-        try {
-            for (Entity e : world.getOtherEntities(player, box,
-                    en -> en instanceof LivingEntity && en != target && en.isAlive())) {
-                LivingEntity le = (LivingEntity) e;
-                Vec3d rel = le.getBoundingBox().getCenter().subtract(center);
-                double dist = rel.length();
-                if (dist > radius) continue;
-                double falloff = 1.0 - dist / radius;
-
-                // Direção radial dentro do plano do anel (cima/baixo/lados)
-                Vec3d radial = rel.subtract(dir.multiply(rel.dotProduct(dir)));
-                radial = radial.lengthSquared() < 1.0E-4 ? new Vec3d(0, 1, 0) : radial.normalize();
-
-                le.damage(world, world.getDamageSources().playerAttack(player), (float) (dmg * falloff));
-                le.addVelocity(radial.x * push * falloff,
-                               radial.y * push * falloff + 0.2 * falloff,
-                               radial.z * push * falloff);
-            }
-        } finally {
-            inShockwave = false;
+            client.particleManager.addParticle(type, center.x, center.y, center.z,
+                    r.x * spd, r.y * spd, r.z * spd);
         }
     }
 
     /*
-     * NOTAS (se der erro ao compilar na 1.21.11):
-     * - target.getEntityWorld() pode ser target.getWorld() dependendo do mapping.
-     * - ItemTags.SPEARS: se não existir, troque por uma checagem do id do item
-     *   (ex.: Registries.ITEM.getId(held.getItem()).getPath().endsWith("_spear")).
-     * - le.damage(world, source, amount): na 1.21.2+ o primeiro parâmetro é o ServerWorld.
-     * - Registre a classe em "entrypoints" > "main" do fabric.mod.json,
-     *   ou chame o conteúdo de onInitialize() a partir do seu inicializador atual.
+     * NOTAS (se der erro ao compilar):
+     * - le.maxHurtTime / hurtTime / deathTime / isDead() e player.handSwinging: nomes do Yarn 1.21.11.
+     * - client.particleManager pode ser client.getParticleManager() dependendo do mapping.
+     * - PositionedSoundInstance.master(...) aceita SoundEvent ou RegistryEntry, conforme o som.
      */
 }
