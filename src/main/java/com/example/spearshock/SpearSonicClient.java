@@ -33,6 +33,8 @@ public class SpearSonicClient implements ClientModInitializer {
     static final boolean DEBUG = true;          // mostra info na action bar a cada acerto
     static final double MIN_SPEED = 5.0;        // b/s mínimos para a onda da investida
     static final double MAX_SPEED = 30.0;       // b/s do efeito máximo
+    static final double JAB_MIN_SPEED = 4.4;    // b/s mínimos para a estocada (andar ~4.3, correr ~5.6)
+    static final double SPEED_DECAY = 0.75;     // quanto da velocidade antiga sobra por tick (menor = esquece mais rápido)
     static final double TELEPORT_LIMIT = 3.0;   // blocos por tick; acima disso conta como teleporte
     static final double DETECT_RANGE = 7.0;     // alcance para procurar o alvo atingido
 
@@ -63,7 +65,7 @@ public class SpearSonicClient implements ClientModInitializer {
             if (d > TELEPORT_LIMIT) {
                 speed = 0.0;
             } else {
-                speed = Math.max(d * 20.0, speed * 0.85);
+                speed = Math.max(d * 20.0, speed * SPEED_DECAY);
             }
         }
         lastPos = now;
@@ -111,7 +113,9 @@ public class SpearSonicClient implements ClientModInitializer {
         Vec3d dir = center.subtract(player.getEyePos()).normalize();
 
         if (!charge) {
-            jabEffect(client, center, dir);      // estocada: efeito pequeno, sem som
+            if (speed < JAB_MIN_SPEED) return;   // estocada parada/devagar não gera efeito
+            double jabPower = MathHelper.clamp((speed - JAB_MIN_SPEED) / (MAX_SPEED - JAB_MIN_SPEED), 0.0, 1.0);
+            jabEffect(client, center, dir, jabPower); // estocada: efeito pequeno, sem som
             return;
         }
         if (speed < MIN_SPEED) return;
@@ -120,20 +124,33 @@ public class SpearSonicClient implements ClientModInitializer {
         shockwave(client, center, dir, power);
     }
 
-    /** Estocada: anelzinho de partículas, sem som. */
-    private static void jabEffect(MinecraftClient client, Vec3d center, Vec3d dir) {
-        ring(client, ParticleTypes.CRIT, center, dir, 12, 0.25);
+    /** Estocada: arco de proa pequeno na ponta da lança + 2 riscos de velocidade atrás, sem som. */
+    private static void jabEffect(MinecraftClient client, Vec3d center, Vec3d dir, double power) {
+        Vec3d[] b = basis(dir);
+        double width = 0.35 + 0.4 * power;
+        double depth = 0.35 + 0.3 * power;
+        double drift = 0.08 + 0.1 * power;
+        bowArc(client, ParticleTypes.END_ROD, center, dir, b[1], 14, width, depth, drift);
+        speedLines(client, center, dir, b[0], b[1], 2, 1.0 + 0.8 * power, 0.3 + 0.2 * power);
     }
 
     /** Investida: estrondo + anéis vertical que se expandem. Quanto mais rápido, maior. */
     private static void shockwave(MinecraftClient client, Vec3d center, Vec3d dir, double power) {
         client.particleManager.addParticle(ParticleTypes.SONIC_BOOM, center.x, center.y, center.z, 0, 0, 0);
 
-        int points = 24 + (int) (power * 40);
-        ring(client, ParticleTypes.CLOUD, center, dir, points, 0.3 + 0.5 * power);
-        if (power > 0.5) {
-            ring(client, ParticleTypes.END_ROD, center, dir, points, 0.15 + 0.3 * power);
+        // Arco de proa (cone) em dois planos: vertical e horizontal, como no desenho.
+        Vec3d[] b = basis(dir);
+        int points = 20 + (int) (power * 20);
+        double width = 0.5 + 0.9 * power;
+        double depth = 0.6 + 0.8 * power;
+        double drift = 0.15 + 0.25 * power;
+        bowArc(client, ParticleTypes.END_ROD, center, dir, b[1], points, width, depth, drift);
+        bowArc(client, ParticleTypes.END_ROD, center, dir, b[0], points, width, depth, drift);
+        if (power > 0.4) {
+            bowArc(client, ParticleTypes.CLOUD, center, dir, b[1], points, width * 1.3, depth * 1.2, drift * 0.8);
+            bowArc(client, ParticleTypes.CLOUD, center, dir, b[0], points, width * 1.3, depth * 1.2, drift * 0.8);
         }
+        speedLines(client, center, dir, b[0], b[1], 4 + (int) (power * 4), 1.5 + 1.5 * power, 0.4 + 0.3 * power);
 
         ClientWorld world = client.world;
         if (world == null) return;
@@ -147,17 +164,41 @@ public class SpearSonicClient implements ClientModInitializer {
                 vol, (float) (1.6 - 0.6 * power), false);
     }
 
-    /** Anel de partículas em pé (perpendicular à direção do golpe), expandindo para fora. */
-    private static void ring(MinecraftClient client, ParticleEffect type, Vec3d center,
-                             Vec3d dir, int points, double spd) {
+    /** Base perpendicular à direção do golpe: [0] = lateral (horizontal), [1] = "para cima". */
+    private static Vec3d[] basis(Vec3d dir) {
         Vec3d ref = Math.abs(dir.y) > 0.99 ? new Vec3d(1, 0, 0) : new Vec3d(0, 1, 0);
-        Vec3d u = dir.crossProduct(ref).normalize();
-        Vec3d v = dir.crossProduct(u).normalize();
+        Vec3d side = dir.crossProduct(ref).normalize();
+        Vec3d up = side.crossProduct(dir).normalize();
+        return new Vec3d[]{side, up};
+    }
+
+    /**
+     * Arco de proa: curva em "<" com a ponta na direção do golpe (vértice no alvo) e as pontas
+     * abertas para trás. 'axis' é o eixo em que o arco se abre (lateral ou vertical).
+     */
+    private static void bowArc(MinecraftClient client, ParticleEffect type, Vec3d center, Vec3d dir,
+                               Vec3d axis, int points, double width, double depth, double drift) {
         for (int i = 0; i < points; i++) {
-            double a = (Math.PI * 2 * i) / points;
-            Vec3d r = u.multiply(Math.cos(a)).add(v.multiply(Math.sin(a)));
-            client.particleManager.addParticle(type, center.x, center.y, center.z,
-                    r.x * spd, r.y * spd, r.z * spd);
+            double t = -1.0 + 2.0 * i / (points - 1);
+            double back = depth * (t * t);   // 0 no vértice, 'depth' nas pontas (para trás)
+            Vec3d p = center.add(axis.multiply(t * width)).subtract(dir.multiply(back));
+            Vec3d v = dir.multiply(drift).add(axis.multiply(t * drift * 0.4));
+            client.particleManager.addParticle(type, p.x, p.y, p.z, v.x, v.y, v.z);
+        }
+    }
+
+    /** Riscos de velocidade: fileiras de partículas paradas atrás do alvo, ao longo do golpe. */
+    private static void speedLines(MinecraftClient client, Vec3d center, Vec3d dir, Vec3d side, Vec3d up,
+                                   int lines, double length, double spread) {
+        for (int i = 0; i < lines; i++) {
+            double a = Math.PI / 2 + (Math.PI * 2 * i) / lines;   // i=0 é "em cima"
+            Vec3d off = side.multiply(Math.cos(a) * spread).add(up.multiply(Math.sin(a) * spread));
+            for (int k = 0; k < 6; k++) {
+                double back = 0.3 + length * k / 5.0;
+                Vec3d p = center.add(off).subtract(dir.multiply(back));
+                client.particleManager.addParticle(ParticleTypes.END_ROD, p.x, p.y, p.z,
+                        -dir.x * 0.01, -dir.y * 0.01, -dir.z * 0.01);
+            }
         }
     }
 
